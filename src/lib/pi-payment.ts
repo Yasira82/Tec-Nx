@@ -13,6 +13,8 @@
 //   if (!internalId) return;
 //   const result = await createU2APayment(amount, memo, { item_id: itemId }, internalId);
 
+import { APP_SOURCE } from './app-source';
+
 const getCsrfToken = (): string =>
   typeof document === 'undefined' ? '' :
   document.cookie.match(/(?:^|;\s*)tec_csrf=([^;]*)/)?.[1] ?? '';
@@ -29,16 +31,15 @@ export interface PaymentResult {
   message?:   string;
 }
 
-// TODO(new app): set your app slug.
-const APP_SOURCE = 'nx';
-
+// Resolve the Hub URL defensively: a misconfigured env (e.g. the literal
+// placeholder `C_HUB_URL`, or an empty string) must NEVER become the redirect
+// target — it produces `C_HUB_URL/hub` → 404 (the July 2026 System incident).
+// Accept a value ONLY if it's a real http(s) URL; else use the canonical Hub.
+const HUB_FALLBACK = 'https://hub.tecosystem.app';
 import { hubPaymentOrigin, isHubReferrer } from '@/lib/pi-network';
 import { piSession } from '@/lib/pi/pi-session';
+import { PiRuntime } from '@/lib/pi/PiRuntime';
 
-// Resolve the Hub URL defensively (template fix, propagated 2026-11-11): a misconfigured
-// env — the literal placeholder `C_HUB_URL`, or an empty string — must NEVER become the
-// redirect target; it produced `C_HUB_URL/hub` → 404 (the July 2026 System incident).
-const HUB_FALLBACK = 'https://hub.tecosystem.app';
 const HUB_URL = (() => {
   const raw = process.env.NEXT_PUBLIC_HUB_URL;
   return raw && /^https?:\/\//i.test(raw) ? raw.replace(/\/+$/, '') : HUB_FALLBACK;
@@ -73,9 +74,12 @@ export const redirectToHubPayment = (params: {
     pay:    '1',
     source: APP_SOURCE,
     amount: String(params.amount),
-    // `product_id` is the name the Hub's Mode-1 contract reads (tec-app #257); `item` stays.
+    // `product_id` is the name the Hub's Mode-1 contract documents and reads; this
+    // template sent only `item`, so every app cloned from it reached payment-service
+    // with no product and commerce never activated the Pro it was paying for. The Hub
+    // now accepts both (tec-app #257); `item` stays for any Hub not yet redeployed.
     product_id: params.itemId,
-    item:   params.itemId,
+    item:       params.itemId,
     // Where the Hub sends the user back — on Cancel AND on success. Omitting it
     // left the Hub defaulting to its OWN /hub, so cancelling a payment that
     // started here dropped the user on the Hub: they never left this app in
@@ -127,7 +131,7 @@ export const createU2APayment = async (
   amount: number, memo: string, metadata: Record<string, unknown>, internalId: string,
 ): Promise<PaymentResult> => {
   return new Promise(async (resolve) => {
-    if (!window.Pi) { resolve({ status: 'error', success: false, message: 'Pi SDK not ready' }); return; }
+    if (!PiRuntime.isAvailable()) { resolve({ status: 'error', success: false, message: 'Pi SDK not ready' }); return; }
     if ((window as any).__TEC_PI_FOREIGN_SESSION) { resolve({ status: 'error', success: false, message: 'foreign_session' }); return; }
 
     let settled = false;
@@ -141,18 +145,19 @@ export const createU2APayment = async (
     // The handshake normally already happened at page load (PiWarmup), so this
     // resolves immediately and the tap goes straight to createPayment. It is a
     // gate, not a second call: if a warm-up is still running this JOINS it —
-    // two concurrent Pi.authenticate calls are what Pi Browser answers neither
-    // of. See lib/pi/pi-session.ts.
-    // In a tab opened through a signed handoff (enteredByHandoff) Pi Browser
-    // does not answer the load-time warm-up, and a tap that joined it hung to
-    // the 90 s timeout — there the tap starts its own handshake.
+    // see lib/pi/pi-session.ts.
+    //
+    // EXCEPT in a tab opened through a signed handoff (enteredByHandoff): Pi
+    // Browser does not answer the warm-up there, and a tap that joined it hung
+    // to the 90 s timeout. There the tap starts its own handshake.
     if (!(await piSession.ensureAuth({ fresh: enteredByHandoff() }))) {
       done({ status: 'error', success: false, message: 'Pi auth failed — please try again.' });
       return;
     }
 
     try {
-      window.Pi.createPayment(
+      // Through the PAL (R1) — TEC-AUDIT-0011.
+      PiRuntime.createPayment(
         { amount, memo, metadata: { ...metadata, internalId } },
         {
           onReadyForServerApproval: async (piPaymentId: string) => {
