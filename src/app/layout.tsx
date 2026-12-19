@@ -5,13 +5,17 @@ import { LocaleProvider } from '@/lib/i18n';
 import { HUB_HOSTS } from '@/lib/pi-network';
 import type { Metadata } from 'next';
 import '@/styles/tec-design-tokens.css';
+import { APP_META } from '@/lib/app-meta';
 import { ArrivalReport } from '@/components/pioneer/ArrivalReport';
 import { QuestReturn } from '@/components/pioneer/QuestReturn';
 import { SAFE_BOTTOM_BOOT_SCRIPT } from '@/lib/safe-bottom';
 
 export const metadata: Metadata = {
-  title:       'TEC NX — Opportunity Exchange',
-  description: 'The opportunity exchange for the Pi economy: jobs, partnerships, grants, hackathons, investments, and co-founders.',
+  title:       APP_META.name,
+  description: APP_META.description,
+  applicationName: APP_META.name,
+  openGraph: { title: APP_META.name, description: APP_META.description, siteName: APP_META.name, type: 'website' },
+  twitter:   { card: 'summary', title: APP_META.name, description: APP_META.description },
 };
 
 export default function RootLayout({
