@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
+import { ACCESS_COOKIE } from '@/lib/session-refresh';
+import { SECRET, tokenFor } from './helpers/signed-in';
 
 // TEC NX — posting + "my posts" BFF (C-112/ADR-010). Identity is derived from the session
 // cookie server-side (never the body, P6); posts start unverified; NX Pro featured is synced
@@ -36,6 +38,7 @@ beforeEach(() => {
   vi.resetModules();
   process.env.API_GATEWAY_URL = GW;
   process.env.INTERNAL_SECRET = 'secret';
+  process.env.JWT_SECRET = SECRET;
 });
 
 describe('POST /api/bff/nx/opportunities (post)', () => {
@@ -50,7 +53,7 @@ describe('POST /api/bff/nx/opportunities (post)', () => {
       .mockResolvedValueOnce(ok({ opportunity: { handle: 'pi-dev', title: 'Pi dev', verified: false } }, 201)) // create
       .mockResolvedValueOnce(ok({ subscription: { plan: 'FREE', isActive: true } }));                                             // sub (not Pro)
     const { POST } = await import('@/app/api/bff/nx/opportunities/route');
-    const res = await POST(makeReq({ cookies: { tec_user: JSON.stringify({ piUsername: 'maya' }) }, body: { kind: 'job', title: 'Pi dev', owner: 'HACKER' } }));
+    const res = await POST(makeReq({ cookies: { [ACCESS_COOKIE]: await tokenFor('maya') }, body: { kind: 'job', title: 'Pi dev', owner: 'HACKER' } }));
     expect(res.status).toBe(201);
     const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(`${GW}/api/identity/nx/opportunity`);
@@ -65,7 +68,7 @@ describe('POST /api/bff/nx/opportunities (post)', () => {
       .mockResolvedValueOnce(ok({ subscription: { plan: 'PRO', isActive: true, isExpired: false, current_period_end: '2099-01-01T00:00:00.000Z' } }))           // sub = Pro
       .mockResolvedValueOnce(ok({ featured: true, count: 1 }));                                // featured PATCH
     const { POST } = await import('@/app/api/bff/nx/opportunities/route');
-    await POST(makeReq({ cookies: { tec_user: JSON.stringify({ piUsername: 'maya' }), tec_access_token: 'tok' }, body: { kind: 'grant', title: 'Builder grant' } }));
+    await POST(makeReq({ cookies: { [ACCESS_COOKIE]: await tokenFor('maya') }, body: { kind: 'grant', title: 'Builder grant' } }));
     const patch = fetchSpy.mock.calls.find(([u]) => String(u).endsWith('/api/identity/nx/featured'));
     expect(patch).toBeDefined();
     expect((patch![1] as RequestInit).method).toBe('PATCH');
@@ -86,7 +89,7 @@ describe('GET /api/bff/nx/mine (own posts + featured sync)', () => {
       .mockResolvedValueOnce(ok({ subscription: { plan: 'PRO', isActive: true, isExpired: false, current_period_end: '2099-01-01T00:00:00.000Z' } }))                                      // sub = Pro
       .mockResolvedValueOnce(ok({ featured: true, count: 1 }));                                                          // reconcile PATCH
     const { GET } = await import('@/app/api/bff/nx/mine/route');
-    const res  = await GET(makeReq({ method: 'GET', cookies: { tec_user: JSON.stringify({ piUsername: 'maya' }), tec_access_token: 'tok' }, url: 'http://localhost/api/bff/nx/mine' }));
+    const res  = await GET(makeReq({ method: 'GET', cookies: { [ACCESS_COOKIE]: await tokenFor('maya') }, url: 'http://localhost/api/bff/nx/mine' }));
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json.isPro).toBe(true);
