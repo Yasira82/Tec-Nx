@@ -2,6 +2,7 @@ import { type Kind, type Opportunity } from './opportunities';
 import { APP_SOURCE } from '@/lib/app-source';
 import { gatewayFetch } from '@/lib/gateway-fetch';
 import { readProState } from '@/lib/subscription/read-pro-state';
+import { gatewayCredentials, type VerifiedSession } from '@/lib/auth/verified-session';
 
 // Server-only NX backend access (C-112, repurposed by ADR-010). Calls the real NX
 // opportunity module (identity-service) via the gateway with the inter-service key,
@@ -11,10 +12,11 @@ import { readProState } from '@/lib/subscription/read-pro-state';
 // (API_GATEWAY_URL) — never shipped to the client.
 const GW = process.env.API_GATEWAY_URL ?? '';
 
-const gwHeaders = () => ({
+// About the person's own data: their token, so the service checks the owner itself. Public: the internal key.
+const gwHeaders = (who: VerifiedSession | null = null) => ({
   'Content-Type': 'application/json',
   'x-request-id': crypto.randomUUID(),
-  ...(process.env.INTERNAL_SECRET && { 'x-internal-key': process.env.INTERNAL_SECRET }),
+  ...gatewayCredentials(who),
 });
 
 // backend (nx_opportunities) → frontend Opportunity. `kind` and `verified` are
@@ -58,14 +60,15 @@ export interface PostResult { ok: boolean; status: number; opportunity?: Opportu
 // session identity resolved by the BFF (never a client field, P6); the backend validates
 // kind/title + starts it UNVERIFIED (Zone/kyc verifies later — presented, never minted).
 export async function postOpportunity(
-  owner: string | null,
+  who: VerifiedSession | null,
   input: { kind: string; title: string; org?: string; summary?: string; location?: string; reward?: string; tags?: string[] },
 ): Promise<PostResult> {
+  const owner = who?.username ?? null;
   if (!owner) return { ok: false, status: 401, error: 'Sign in to post an opportunity.' };
   if (!GW)    return { ok: false, status: 503, error: 'NX is unavailable right now.' };
   try {
     const res = await gatewayFetch(`${GW}/api/identity/nx/opportunity`, {
-      method: 'POST', headers: gwHeaders(), body: JSON.stringify({ owner, ...input }), cache: 'no-store',
+      method: 'POST', headers: gwHeaders(who), body: JSON.stringify({ owner, ...input }), cache: 'no-store',
     });
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (res.ok) {
@@ -80,10 +83,11 @@ export async function postOpportunity(
 }
 
 // The caller's OWN posted opportunities (P6). `owner` derived from the session by the BFF.
-export async function resolveMine(owner: string | null): Promise<Opportunity[]> {
+export async function resolveMine(who: VerifiedSession | null): Promise<Opportunity[]> {
+  const owner = who?.username ?? null;
   if (!GW || !owner) return [];
   try {
-    const res = await gatewayFetch(`${GW}/api/identity/nx/mine/${encodeURIComponent(owner)}`, { headers: gwHeaders(), cache: 'no-store' });
+    const res = await gatewayFetch(`${GW}/api/identity/nx/mine/${encodeURIComponent(owner)}`, { headers: gwHeaders(who), cache: 'no-store' });
     if (!res.ok) return [];
     const rows = (await res.json().catch(() => ({})))?.data?.results;
     return Array.isArray(rows) ? rows.map((o) => opportunityFromBackend(o as Record<string, unknown>)) : [];
@@ -92,11 +96,12 @@ export async function resolveMine(owner: string | null): Promise<Opportunity[]> 
 
 // NX Pro — sync FEATURED on all the owner's posts to match live Pro (visibility only).
 // Best-effort; never blocks a read.
-export async function setFeaturedForOwner(owner: string | null, on: boolean): Promise<boolean> {
+export async function setFeaturedForOwner(who: VerifiedSession | null, on: boolean): Promise<boolean> {
+  const owner = who?.username ?? null;
   if (!GW || !owner) return false;
   try {
     const res = await gatewayFetch(`${GW}/api/identity/nx/featured`, {
-      method: 'PATCH', headers: gwHeaders(), body: JSON.stringify({ owner, featured: on }), cache: 'no-store',
+      method: 'PATCH', headers: { ...gwHeaders(), Authorization: `Bearer ${who?.token}` }, body: JSON.stringify({ owner, featured: on }), cache: 'no-store',
     });
     return res.ok;
   } catch { return false; }

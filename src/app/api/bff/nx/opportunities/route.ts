@@ -3,19 +3,9 @@ import { KINDS, type Kind } from '@/lib/nx/opportunities';
 import { opportunityFromBackend, postOpportunity, resolveProStatus, setFeaturedForOwner } from '@/lib/nx/server';
 import { isE2eMode, e2eStub } from '@/lib/server/e2e-mode';
 import { gatewayFetch } from '@/lib/gateway-fetch';
+import { verifiedSession } from '@/lib/auth/verified-session';
 
-// Identity is derived from the `tec_user` session cookie server-side — NEVER the body (P6).
-function ownerFromSession(req: NextRequest): string | null {
-  try {
-    const raw = req.cookies.get('tec_user')?.value ?? '';
-    if (!raw) return null;
-    let u: Record<string, unknown>;
-    try { u = JSON.parse(raw); } catch { u = JSON.parse(decodeURIComponent(raw)); }
-    const owner = (u.piUsername ?? u.username) as string | undefined;
-    return owner && owner.trim() ? owner : null;
-  } catch { return null; }
-}
-
+// Identity is derived from the signed session token server-side — NEVER the body (P6).
 // GET /api/bff/nx/opportunities?q=&kind= — the Opportunity Exchange board
 // (C-112, repurposed by ADR-010). NX matches + ranks opportunities. Server-only:
 // calls the real NX backend (opportunity module in identity-service) via the
@@ -66,7 +56,7 @@ export async function GET(req: NextRequest) {
 }
 
 // POST /api/bff/nx/opportunities — post an opportunity (C-112). Identity is derived from
-// the `tec_user` session cookie server-side — NEVER the request body (P6). The body carries
+// the signed session token server-side — NEVER the request body (P6). The body carries
 // only the opportunity fields; the owner is resolved here and the backend re-validates.
 // After posting, the owner's FEATURED flags are reconciled with their LIVE subscription
 // (NX Pro — visibility only, P5) so a Pro poster's new + existing posts are featured at once.
@@ -84,13 +74,13 @@ export async function POST(req: NextRequest) {
     tags:     Array.isArray(body.tags) ? body.tags.map(String) : undefined,
   };
 
-  const owner  = ownerFromSession(req);
-  const result = await postOpportunity(owner, input);
+  const who = await verifiedSession(req.cookies);
+  const result = await postOpportunity(who, input);
 
   // Reconcile featured with live Pro (best-effort — never fails the post).
-  if (result.ok && owner) {
-    const isPro = await resolveProStatus(req.cookies.get('tec_access_token')?.value ?? null);
-    if (isPro) await setFeaturedForOwner(owner, true);
+  if (result.ok && who?.username) {
+    const isPro = await resolveProStatus(who.token);
+    if (isPro) await setFeaturedForOwner(who, true);
   }
 
   return NextResponse.json(
